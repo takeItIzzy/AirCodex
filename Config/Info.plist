@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleDisplayName</key>
+    <string>AirCodex</string>
+    <key>CFBundleExecutable</key>
+    <string>AirCodex</string>
+    <key>CFBundleIconFile</key>
+    <string>AirCodex.icns</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.zhaoyuxuan.aircodex</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>AirCodex</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.developer-tools</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSMultipleInstancesProhibited</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026</string>
+    <key>NSInputMonitoringUsageDescription</key>
+    <string>AirCodex 只读取已连接的 NuPhy Air75 V3 控制事件，用于触发你配置的 Codex 操作。</string>
+    <key>NSAccessibilityUsageDescription</key>
+    <string>AirCodex 使用辅助功能投递你配置的公开快捷键，并拦截已映射按键的系统副作用；不会点击 Codex 模型或推理控件。</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+</dict>
+</plist>

@@ -1,0 +1,35 @@
+# Swift Package Manager and local builds
+.build/
+.swiftpm/
+build/
+DerivedData/
+
+# Xcode and IDE-local state
+*.xcuserstate
+*.xcresult
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+.idea/
+.vscode/
+
+# macOS and editor noise
+.DS_Store
+*.swp
+*~
+*.log
+
+# Generated design, diagnostics, and packaging artifacts
+outputs/*
+!outputs/.gitkeep
+work/
+*.dmg
+*.zip
+
+# Local environment and signing material
+.env
+.env.*
+!.env.example
+*.p8
+*.p12
+*.pem
+*.mobileprovision
