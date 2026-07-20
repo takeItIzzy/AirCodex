@@ -481,6 +481,7 @@ struct AirCodexCoreTests {
       message: "ready",
       codexRunning: true,
       bridgeReachable: true,
+      surfacePlacement: .side,
       threadID: "thread",
       model: "gpt-5.6-sol",
       reasoningEffort: "high",
@@ -490,6 +491,8 @@ struct AirCodexCoreTests {
       hasGoal: false
     )
     #expect(ready.codexState.isConfirmed)
+    #expect(ready.surfacePlacement == .side)
+    #expect(ready.surfacePlacement?.displayName == "侧边对话")
     #expect(ready.fastModeEnabled == true)
     #expect(ready.goalEditorAvailable)
 

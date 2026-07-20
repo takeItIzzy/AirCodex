@@ -9,6 +9,18 @@ public enum CodexDirectStatus: String, Codable, Hashable, Sendable {
   case incompatible
 }
 
+public enum CodexControlSurfacePlacement: String, Codable, Hashable, Sendable {
+  case main
+  case side
+
+  public var displayName: String {
+    switch self {
+    case .main: "主对话"
+    case .side: "侧边对话"
+    }
+  }
+}
+
 public struct CodexModelOption: Codable, Hashable, Identifiable, Sendable {
   public var id: String { model }
   public var model: String
@@ -35,6 +47,7 @@ public struct CodexDirectSnapshot: Codable, Hashable, Sendable {
   public var codexRunning: Bool
   public var codexFrontmost: Bool
   public var bridgeReachable: Bool
+  public var surfacePlacement: CodexControlSurfacePlacement?
   public var threadID: String?
   public var isNewTask: Bool
   public var model: String?
@@ -51,6 +64,7 @@ public struct CodexDirectSnapshot: Codable, Hashable, Sendable {
     codexRunning: Bool = false,
     codexFrontmost: Bool = false,
     bridgeReachable: Bool = false,
+    surfacePlacement: CodexControlSurfacePlacement? = nil,
     threadID: String? = nil,
     isNewTask: Bool = false,
     model: String? = nil,
@@ -66,6 +80,7 @@ public struct CodexDirectSnapshot: Codable, Hashable, Sendable {
     self.codexRunning = codexRunning
     self.codexFrontmost = codexFrontmost
     self.bridgeReachable = bridgeReachable
+    self.surfacePlacement = surfacePlacement
     self.threadID = threadID
     self.isNewTask = isNewTask
     self.model = model

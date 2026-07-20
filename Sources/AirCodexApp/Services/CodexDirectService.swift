@@ -59,17 +59,23 @@ actor CodexDirectService {
     var webSocketDebuggerUrl: String
   }
 
-  private enum ControlSurface: Sendable, Equatable {
-    case thread(String)
-    case newTask
+  private struct ControlSurface: Sendable, Equatable {
+    enum Kind: Sendable, Equatable {
+      case thread(String)
+      case newTask
+    }
+
+    var kind: Kind
+    var composerID: String
+    var placement: CodexControlSurfacePlacement
 
     var threadID: String? {
-      guard case .thread(let threadID) = self else { return nil }
+      guard case .thread(let threadID) = kind else { return nil }
       return threadID
     }
 
     var isNewTask: Bool {
-      guard case .newTask = self else { return false }
+      guard case .newTask = kind else { return false }
       return true
     }
   }
@@ -88,6 +94,8 @@ actor CodexDirectService {
 
   private struct RendererCapability: Sendable {
     var bridgeAvailable: Bool
+    var composerID: String?
+    var placement: CodexControlSurfacePlacement?
     var threadID: String?
     var isNewTask: Bool
     var composerControllerAvailable: Bool
@@ -102,8 +110,21 @@ actor CodexDirectService {
     var hasGoal: Bool?
 
     var surface: ControlSurface? {
-      if let threadID { return .thread(threadID) }
-      if isNewTask, composerControllerAvailable, composerDirectSetterAvailable { return .newTask }
+      guard let composerID, let placement else { return nil }
+      if let threadID {
+        return ControlSurface(
+          kind: .thread(threadID),
+          composerID: composerID,
+          placement: placement
+        )
+      }
+      if isNewTask, composerControllerAvailable, composerDirectSetterAvailable {
+        return ControlSurface(
+          kind: .newTask,
+          composerID: composerID,
+          placement: placement
+        )
+      }
       return nil
     }
   }
@@ -229,7 +250,7 @@ actor CodexDirectService {
       throw CodexDirectError.incompatible("新任务编辑器没有暴露可用的无弹窗设置控制器")
     }
 
-    let confirmed = try await inspect(selected.target)
+    let confirmed = try await inspect(selected.target, composerID: surface.composerID)
     guard confirmed.surface == surface else {
       throw CodexDirectError.noActiveThread
     }
@@ -321,11 +342,20 @@ actor CodexDirectService {
       throw CodexDirectError.incompatible("当前编辑器没有暴露可确认的速度模式控制器")
     }
     let expected = !wasEnabled
-    try await invokeFastModeToggle(target: current.target, expectedEnabled: expected)
+    try await invokeFastModeToggle(
+      target: current.target,
+      composerID: current.surface.composerID,
+      expectedEnabled: expected
+    )
 
     for attempt in 0..<40 {
       if attempt > 0 { try? await Task.sleep(for: .milliseconds(100)) }
-      guard let capability = try? await inspect(current.target) else { continue }
+      guard
+        let capability = try? await inspect(
+          current.target,
+          composerID: current.surface.composerID
+        )
+      else { continue }
       guard capability.surface == current.surface else {
         context = nil
         throw CodexDirectError.noActiveThread
@@ -346,11 +376,20 @@ actor CodexDirectService {
       throw CodexDirectError.incompatible("当前编辑器没有暴露可确认的目标模式控制器")
     }
     let expected = !wasEnabled
-    try await invokeGoalMode(target: current.target, enable: expected)
+    try await invokeGoalMode(
+      target: current.target,
+      composerID: current.surface.composerID,
+      enable: expected
+    )
 
     for attempt in 0..<12 {
       if attempt > 0 { try? await Task.sleep(for: .milliseconds(75)) }
-      guard let capability = try? await inspect(current.target) else { continue }
+      guard
+        let capability = try? await inspect(
+          current.target,
+          composerID: current.surface.composerID
+        )
+      else { continue }
       guard capability.surface == current.surface else {
         context = nil
         throw CodexDirectError.noActiveThread
@@ -378,11 +417,20 @@ actor CodexDirectService {
 
     // This is the same semantic handler used by Codex's reasoning menu, invoked
     // directly so no popover is opened and no app-server timeout blocks the knob.
-    try await invokeReasoningSelection(target: current.target, effort: effort)
+    try await invokeReasoningSelection(
+      target: current.target,
+      composerID: current.surface.composerID,
+      effort: effort
+    )
 
     for attempt in 0..<12 {
       if attempt > 0 { try? await Task.sleep(for: .milliseconds(20)) }
-      guard let capability = try? await inspect(current.target) else { continue }
+      guard
+        let capability = try? await inspect(
+          current.target,
+          composerID: current.surface.composerID
+        )
+      else { continue }
       guard let actualSurface = capability.surface else { continue }
       let surfaceMatches =
         actualSurface == current.surface
@@ -424,7 +472,8 @@ actor CodexDirectService {
     if let current = context,
       let capability = try? await inspect(current.target),
       capability.bridgeAvailable,
-      capability.surface == current.surface,
+      capability.visible,
+      let activeSurface = capability.surface,
       let model = rendererModel(
         model: capability.model,
         label: capability.modelLabel,
@@ -436,7 +485,7 @@ actor CodexDirectService {
       try validate(requiredModels: requiredModels, in: current.catalog)
       let refreshed = TargetContext(
         target: current.target,
-        surface: current.surface,
+        surface: activeSurface,
         model: model.model,
         effort: effort,
         fastModeEnabled: capability.fastModeEnabled,
@@ -461,7 +510,7 @@ actor CodexDirectService {
     let expectedEffort: String?
     let failureDescription: String
 
-    switch current.surface {
+    switch current.surface.kind {
     case .thread(let threadID):
       var params: [String: Any] = [:]
       if let model { params["model"] = model }
@@ -490,6 +539,7 @@ actor CodexDirectService {
       }
       try await invokeComposerSelection(
         target: current.target,
+        composerID: current.surface.composerID,
         model: targetModel,
         effort: targetEffort
       )
@@ -500,7 +550,12 @@ actor CodexDirectService {
 
     for attempt in 0..<40 {
       if attempt > 0 { try? await Task.sleep(for: .milliseconds(100)) }
-      guard let capability = try? await inspect(current.target) else { continue }
+      guard
+        let capability = try? await inspect(
+          current.target,
+          composerID: current.surface.composerID
+        )
+      else { continue }
       guard let actualSurface = capability.surface else { continue }
       let surfaceMatches =
         actualSurface == current.surface
@@ -580,12 +635,16 @@ actor CodexDirectService {
     }
   }
 
-  private func inspect(_ target: DevToolsTarget) async throws -> RendererCapability {
+  private func inspect(_ target: DevToolsTarget, composerID: String? = nil) async throws
+    -> RendererCapability
+  {
+    let requestedComposerLiteral = try composerID.map(jsonLiteral) ?? "null"
     let value = try await evaluate(
       target: target,
       expression: """
         (() => {
           const bridgeAvailable = typeof window.electronBridge?.sendMessageFromView === "function";
+          const requestedComposerID = \(requestedComposerLiteral);
           const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
           const normalizeThreadID = (value) => {
             if (typeof value !== "string") return null;
@@ -595,6 +654,123 @@ actor CodexDirectService {
             const candidate = decoded.startsWith("local:") ? decoded.slice(6) : decoded;
             return uuidPattern.test(candidate) ? candidate : null;
           };
+
+          const composerKey = Symbol.for("com.zhaoyuxuan.aircodex.composer-id");
+          const interactionStateKey = Symbol.for(
+            "com.zhaoyuxuan.aircodex.active-composer-state.v1"
+          );
+          const fiberFor = (element) => {
+            if (!element) return null;
+            const key = Object.keys(element).find(
+              (name) => name.startsWith("__reactFiber$") || name.startsWith("__reactInternalInstance$")
+            );
+            return key ? element[key] : null;
+          };
+          const ensureComposerID = (root) => {
+            if (!root) return null;
+            if (typeof root[composerKey] !== "string") root[composerKey] = crypto.randomUUID();
+            return root[composerKey];
+          };
+          const isVisibleRoot = (root) => {
+            const rect = root.getBoundingClientRect();
+            const style = getComputedStyle(root);
+            return rect.width > 0 && rect.height > 0
+              && style.display !== "none" && style.visibility !== "hidden";
+          };
+          const visibleComposerRoots = () => Array.from(
+            document.querySelectorAll('[data-codex-composer-root]')
+          ).filter(isVisibleRoot);
+          const rootForNode = (node, roots) => {
+            if (!(node instanceof Node)) return null;
+            const element = node instanceof Element ? node : node.parentElement;
+            const direct = element?.closest?.('[data-codex-composer-root]');
+            if (direct && roots.includes(direct)) return direct;
+            for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
+              const contained = roots.filter((root) => ancestor.contains(root));
+              if (contained.length === 1) return contained[0];
+              if (contained.length > 1) return null;
+            }
+            return null;
+          };
+          const distanceToRoot = (root, point) => {
+            const rect = root.getBoundingClientRect();
+            const dx = point.x < rect.left
+              ? rect.left - point.x
+              : point.x > rect.right ? point.x - rect.right : 0;
+            const dy = point.y < rect.top
+              ? rect.top - point.y
+              : point.y > rect.bottom ? point.y - rect.bottom : 0;
+            return Math.hypot(dx, dy);
+          };
+          const nearestRoot = (roots, point) => {
+            if (!point || roots.length === 0) return null;
+            return roots.reduce((best, root) =>
+              distanceToRoot(root, point) < distanceToRoot(best, point) ? root : best
+            );
+          };
+          const composerHint = (root) => {
+            let fiber = fiberFor(root);
+            let isSideChat = null;
+            let conversationID = null;
+            for (let depth = 0; fiber && depth < 180; depth += 1) {
+              const props = fiber.memoizedProps;
+              if (props && typeof props === "object") {
+                if (typeof props.isSideChat === "boolean") isSideChat = props.isSideChat;
+                if (!conversationID) conversationID = normalizeThreadID(props.conversationId);
+              }
+              fiber = fiber.return;
+            }
+            return { isSideChat, conversationID };
+          };
+
+          let interactionState = window[interactionStateKey];
+          if (!interactionState) {
+            interactionState = {
+              lastComposerID: null,
+              lastPoint: null,
+              sequence: 0
+            };
+            const rememberInteraction = (event) => {
+              const roots = visibleComposerRoots();
+              if (roots.length === 0) return;
+              const point = typeof event.clientX === "number" && typeof event.clientY === "number"
+                ? { x: event.clientX, y: event.clientY }
+                : null;
+              const root = rootForNode(event.target, roots);
+              if (!root) return;
+              interactionState.lastComposerID = ensureComposerID(root);
+              if (point) interactionState.lastPoint = point;
+              interactionState.sequence += 1;
+            };
+            interactionState.rememberInteraction = rememberInteraction;
+            document.addEventListener("pointerdown", rememberInteraction, true);
+            document.addEventListener("focusin", rememberInteraction, true);
+            Object.defineProperty(window, interactionStateKey, {
+              configurable: true,
+              value: interactionState
+            });
+          }
+
+          const roots = visibleComposerRoots();
+          for (const root of roots) ensureComposerID(root);
+          let composerRoot = null;
+          if (requestedComposerID) {
+            composerRoot = roots.find((root) => root[composerKey] === requestedComposerID) || null;
+          } else {
+            composerRoot = roots.find((root) => root[composerKey] === interactionState.lastComposerID)
+              || rootForNode(document.activeElement, roots)
+              || nearestRoot(roots, interactionState.lastPoint)
+              || roots.find((root) => composerHint(root).isSideChat !== true)
+              || roots[0]
+              || null;
+          }
+          const selectedComposerID = ensureComposerID(composerRoot);
+          const hint = composerRoot ? composerHint(composerRoot) : {
+            isSideChat: null,
+            conversationID: null
+          };
+          const isSideChat = hint.isSideChat === true;
+          const placement = composerRoot ? (isSideChat ? "side" : "main") : null;
 
           let legacyThreadID = null;
           const legacyMatch = location.pathname.match(/^\\/local\\/([^/?#]+)/);
@@ -607,7 +783,7 @@ actor CodexDirectService {
             activeThread?.getAttribute("data-app-action-sidebar-thread-id")
           );
 
-          const trigger = document.querySelector('[data-codex-intelligence-trigger="true"]');
+          const trigger = composerRoot?.querySelector('[data-codex-intelligence-trigger="true"]') || null;
           let model = null;
           let modelLabel = null;
           let effort = trigger?.getAttribute("data-selected-reasoning-effort") || null;
@@ -620,17 +796,8 @@ actor CodexDirectService {
           let routeKind = null;
           let routeThreadID = null;
           let routeDraftID = null;
-
-          const fiberFor = (element) => {
-            if (!element) return null;
-            const key = Object.keys(element).find(
-              (name) => name.startsWith("__reactFiber$") || name.startsWith("__reactInternalInstance$")
-            );
-            return key ? element[key] : null;
-          };
-          let fiber = fiberFor(trigger)
-            || fiberFor(document.querySelector("[data-thread-scroll-footer]"))
-            || fiberFor(document.body);
+          let scopedConversationID = hint.conversationID;
+          let fiber = fiberFor(trigger) || fiberFor(composerRoot);
 
           const seen = new WeakSet();
           let inspectedObjects = 0;
@@ -727,6 +894,9 @@ actor CodexDirectService {
                 fastModeEnabled = props.selectedServiceTier === "priority";
               }
             }
+            if (!scopedConversationID && props && typeof props === "object") {
+              scopedConversationID = normalizeThreadID(props.conversationId);
+            }
             if (!composerDirectSetterAvailable && controllerAncestorsRemaining > 0) {
               composerDirectSetterAvailable = containsDirectSetter([
                 fiber.memoizedState,
@@ -739,11 +909,6 @@ actor CodexDirectService {
             fiber = fiber.return;
           }
 
-          const composerRoot = trigger?.closest('[data-codex-composer-root]')
-            || Array.from(document.querySelectorAll('[data-codex-composer-root]')).find((element) => {
-              const rect = element.getBoundingClientRect();
-              return rect.width > 0 && rect.height > 0;
-            });
           const rootFiber = fiberFor(composerRoot);
           const queue = rootFiber ? [rootFiber] : [];
           const visitedFibers = new WeakSet();
@@ -765,13 +930,20 @@ actor CodexDirectService {
             if (current.sibling) queue.push(current.sibling);
           }
 
-          let threadID = legacyThreadID || sidebarThreadID;
-          if (routeKind === "local-thread") {
-            threadID = routeThreadID || threadID;
-          } else if (routeKind === "client-local-thread") {
-            threadID = routeThreadID;
-          } else if (routeKind === "home" || routeKind === "new-thread-panel") {
-            threadID = null;
+          let threadID = null;
+          if (isSideChat) {
+            threadID = scopedConversationID;
+          } else {
+            threadID = legacyThreadID || sidebarThreadID;
+            if (routeKind === "local-thread") {
+              threadID = routeThreadID || scopedConversationID || threadID;
+            } else if (routeKind === "client-local-thread") {
+              threadID = routeThreadID;
+            } else if (routeKind === "home" || routeKind === "new-thread-panel") {
+              threadID = null;
+            } else {
+              threadID = scopedConversationID || threadID;
+            }
           }
           const isNewTaskRoute = routeKind === "home"
             || routeKind === "new-thread-panel"
@@ -779,18 +951,20 @@ actor CodexDirectService {
           const isNewTask = !!trigger
             && composerControllerAvailable
             && threadID === null
-            && (isNewTaskRoute || routeKind === null);
+            && (isSideChat || isNewTaskRoute || routeKind === null);
 
           if (!modelLabel && trigger) {
             modelLabel = trigger.innerText?.split("\\n").map((part) => part.trim()).find(Boolean) || null;
           }
           return {
             bridgeAvailable,
+            composerID: selectedComposerID,
+            placement,
             threadID,
             isNewTask,
             composerControllerAvailable,
             composerDirectSetterAvailable,
-            visible: document.visibilityState === "visible",
+            visible: composerRoot !== null && document.visibilityState === "visible",
             model,
             modelLabel,
             effort,
@@ -804,6 +978,8 @@ actor CodexDirectService {
     )
     return RendererCapability(
       bridgeAvailable: value["bridgeAvailable"] as? Bool ?? false,
+      composerID: value["composerID"] as? String,
+      placement: (value["placement"] as? String).flatMap(CodexControlSurfacePlacement.init(rawValue:)),
       threadID: value["threadID"] as? String,
       isNewTask: value["isNewTask"] as? Bool ?? false,
       composerControllerAvailable: value["composerControllerAvailable"] as? Bool ?? false,
@@ -821,16 +997,26 @@ actor CodexDirectService {
 
   private func invokeComposerSelection(
     target: DevToolsTarget,
+    composerID: String,
     model: String,
     effort: String
   ) async throws {
+    let composerIDLiteral = try jsonLiteral(composerID)
     let modelLiteral = try jsonLiteral(model)
     let effortLiteral = try jsonLiteral(effort)
     let value = try await evaluate(
       target: target,
       expression: """
         (async () => {
-          const trigger = document.querySelector('[data-codex-intelligence-trigger="true"]');
+          const composerID = \(composerIDLiteral);
+          const composerKey = Symbol.for("com.zhaoyuxuan.aircodex.composer-id");
+          const composerRoot = Array.from(
+            document.querySelectorAll('[data-codex-composer-root]')
+          ).find((root) => root[composerKey] === composerID) || null;
+          if (!composerRoot) {
+            return { ok: false, message: "selected composer unavailable" };
+          }
+          const trigger = composerRoot.querySelector('[data-codex-intelligence-trigger="true"]');
           if (!trigger) {
             return { ok: false, message: "composer intelligence trigger missing" };
           }
@@ -937,20 +1123,21 @@ actor CodexDirectService {
 
   private func invokeReasoningSelection(
     target: DevToolsTarget,
+    composerID: String,
     effort: String
   ) async throws {
+    let composerIDLiteral = try jsonLiteral(composerID)
     let effortLiteral = try jsonLiteral(effort)
     let value = try await evaluate(
       target: target,
       expression: """
         (() => {
-          const roots = Array.from(document.querySelectorAll('[data-codex-composer-root]'));
-          const composerRoot = roots.find((element) => {
-            const rect = element.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0;
-          }) || roots[0] || null;
-          const trigger = composerRoot?.querySelector('[data-codex-intelligence-trigger="true"]')
-            || document.querySelector('[data-codex-intelligence-trigger="true"]');
+          const composerID = \(composerIDLiteral);
+          const composerKey = Symbol.for("com.zhaoyuxuan.aircodex.composer-id");
+          const composerRoot = Array.from(
+            document.querySelectorAll('[data-codex-composer-root]')
+          ).find((root) => root[composerKey] === composerID) || null;
+          const trigger = composerRoot?.querySelector('[data-codex-intelligence-trigger="true"]');
           if (!trigger) return { ok: false, message: "composer intelligence trigger missing" };
           const key = Object.keys(trigger).find(
             (name) => name.startsWith("__reactFiber$") || name.startsWith("__reactInternalInstance$")
@@ -1052,20 +1239,21 @@ actor CodexDirectService {
 
   private func invokeFastModeToggle(
     target: DevToolsTarget,
+    composerID: String,
     expectedEnabled: Bool
   ) async throws {
+    let composerIDLiteral = try jsonLiteral(composerID)
     let expectedLiteral = expectedEnabled ? "true" : "false"
     let value = try await evaluate(
       target: target,
       expression: """
         (async () => {
-          const roots = Array.from(document.querySelectorAll('[data-codex-composer-root]'));
-          const composerRoot = roots.find((element) => {
-            const rect = element.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0;
-          }) || roots[0] || null;
-          const trigger = composerRoot?.querySelector('[data-codex-intelligence-trigger="true"]')
-            || document.querySelector('[data-codex-intelligence-trigger="true"]');
+          const composerID = \(composerIDLiteral);
+          const composerKey = Symbol.for("com.zhaoyuxuan.aircodex.composer-id");
+          const composerRoot = Array.from(
+            document.querySelectorAll('[data-codex-composer-root]')
+          ).find((root) => root[composerKey] === composerID) || null;
+          const trigger = composerRoot?.querySelector('[data-codex-intelligence-trigger="true"]');
           if (!trigger) return { ok: false, message: "composer intelligence trigger missing" };
           const key = Object.keys(trigger).find(
             (name) => name.startsWith("__reactFiber$") || name.startsWith("__reactInternalInstance$")
@@ -1103,17 +1291,22 @@ actor CodexDirectService {
     }
   }
 
-  private func invokeGoalMode(target: DevToolsTarget, enable: Bool) async throws {
+  private func invokeGoalMode(
+    target: DevToolsTarget,
+    composerID: String,
+    enable: Bool
+  ) async throws {
+    let composerIDLiteral = try jsonLiteral(composerID)
     let enableLiteral = enable ? "true" : "false"
     let value = try await evaluate(
       target: target,
       expression: """
         (async () => {
-          const roots = Array.from(document.querySelectorAll('[data-codex-composer-root]'));
-          const composerRoot = roots.find((element) => {
-            const rect = element.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0;
-          }) || roots[0] || null;
+          const composerID = \(composerIDLiteral);
+          const composerKey = Symbol.for("com.zhaoyuxuan.aircodex.composer-id");
+          const composerRoot = Array.from(
+            document.querySelectorAll('[data-codex-composer-root]')
+          ).find((root) => root[composerKey] === composerID) || null;
           if (!composerRoot) return { ok: false, message: "composer root missing" };
           const key = Object.keys(composerRoot).find(
             (name) => name.startsWith("__reactFiber$") || name.startsWith("__reactInternalInstance$")
@@ -1442,8 +1635,9 @@ actor CodexDirectService {
   private func snapshot(from context: TargetContext) -> CodexDirectSnapshot {
     CodexDirectSnapshot(
       status: .ready,
-      message: "Direct Bridge 已就绪",
+      message: "Direct Bridge 已就绪 · \(context.surface.placement.displayName)",
       bridgeReachable: true,
+      surfacePlacement: context.surface.placement,
       threadID: context.surface.threadID,
       isNewTask: context.surface.isNewTask,
       model: context.model,

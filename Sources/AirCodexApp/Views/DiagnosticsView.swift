@@ -295,6 +295,7 @@ struct DiagnosticsView: View {
           )
           valuePair("确认", model.codexState.isConfirmed ? "Yes" : "No")
           valuePair("模型数", "\(model.directControl.availableModels.count)")
+          valuePair("界面", model.directControl.surfacePlacement?.displayName ?? "None")
           valuePair(
             "任务",
             model.directControl.isNewTask

@@ -58,11 +58,15 @@ Tap 被系统因超时或用户输入禁用时会立即重新启用。暂停映�
 
 模型按编辑器状态走两条明确路径：已有本地任务时，通过 `electronBridge.sendMessageFromView` 将 `mcp-request` 交给 app-server，调用 `thread/settings/update`；新任务尚无服务端 thread ID 时，定位 Codex 编辑器内部的直接模型设置函数，同时写入新任务草稿/默认配置并等待其 Promise 完成。
 
+主对话与侧边对话可能同时挂载各自的 composer。Direct Bridge 为每个 composer 分配仅存在于当前渲染进程内的稳定 token，并从其 React 语义属性读取独立 conversation ID。目标解析优先采用最近一次 `pointerdown`/`focusin` 所属的 composer；首次连接没有交互记录时采用当前焦点，再回退主对话。点击消息区或切换侧边标签时，会通过唯一包含该 composer 的面板祖先和点击位置恢复目标；鼠标悬停不改变活跃态。
+
+每次直接动作开始前都重新解析活跃 composer，随后把 token、主/侧位置和任务 ID 一起锁入本次控制上下文。模型、推理、速度与目标控制器都只在该 token 对应的 React 子树中查找；动作后的读取也显式指定同一 token。用户在动作执行期间切换界面不会把本次回验重定向到另一个对话，下一次物理输入才采用新的活跃 composer。原 composer 已卸载时动作失败关闭，不回退到第一个可见编辑器。
+
 推理强度是高频旋钮动作，不再复用上述长请求链。AirCodex 直接调用当前编辑器自身的 `onSelectReasoningEffort` 语义控制器；切入 Ultra 时则改用同一编辑器的 direct setter，避开可能出现的权限确认弹窗。随后以 20 ms 间隔做最长约 220 ms 的只读回验。普通档位实测渲染状态通常在约 10–12 ms 内更新；即使 Codex 忙碌而错过短确认，也只报告该次超时并保留最后一次有效桥接上下文，不会把后续旋钮输入拖入约四秒的重新探测。整个过程只通过监听 `127.0.0.1` 的 Chrome DevTools Protocol 执行，不点击 DOM 或 Accessibility 控件，也不打开推理菜单。
 
 速度模式复用同一编辑器的 service-tier 控制器，将 `priority` 与普通层级直接切换，并回读 `selectedServiceTier` 确认结果。目标动作动态定位 `onOpenGoalEditor`、`hasGoal` 与 `onClearGoal`：当前没有目标时开启，已有目标时清除关闭；若处于 Plan Mode，开启前先调用 Codex 自身的默认模式 setter。两者都只调用当前渲染树中的语义控制器，不点击菜单项。
 
-AirCodex 不根据 Codex 版本号决定兼容性。启动和重新连接时会实际验证渲染层桥、当前活动的本地任务或 `home`/新任务草稿路由、`model/list`、Sol/Terra/Luna 目录、模型/推理 setter，并分别探测速度与目标控制器。模型、推理和速度动作必须在调用后回读状态；目标动作必须确认当前编辑器与目标控制器仍然有效。任何必需能力不成立时，对应动作进入 `incompatible`，在 GUI 中给出原因并停止执行。任务 ID 优先来自当前侧栏项的语义属性，并保留旧版 `/local/` 路由与当前 React 路由状态作为兼容读取路径。新任务识别不伪造 thread ID；设置值由首次发送创建的任务继承。不存在 AX 点击回退。Codex 若不是由 AirCodex 以本机调试参数启动，GUI 会先提示用户确认重启。
+AirCodex 不根据 Codex 版本号决定兼容性。启动和重新连接时会实际验证渲染层桥、当前活动的主/侧本地任务或 `home`/新任务草稿路由、`model/list`、Sol/Terra/Luna 目录、模型/推理 setter，并分别探测速度与目标控制器。模型、推理和速度动作必须在调用后回读状态；目标动作必须确认目标 composer 与目标控制器仍然有效。任何必需能力不成立时，对应动作进入 `incompatible`，在 GUI 中给出原因并停止执行。主任务 ID 优先来自当前 composer/路由与当前侧栏项的语义属性；侧边任务 ID 来自侧边 composer 自身，旧版 `/local/` 路由只作为主任务兼容读取路径。新任务识别不伪造 thread ID；设置值由首次发送创建的任务继承。不存在 AX 点击回退。Codex 若不是由 AirCodex 以本机调试参数启动，GUI 会先提示用户确认重启。
 
 用户也可以显式开启自动接管。AirCodex 只响应自身已经运行后收到的 Codex `didLaunch` 通知，先给现有启动流程一个短暂的调试端口探测窗口；端口仍不可用时，才优雅终止这个刚创建的 PID 并带本机 CDP 参数重新打开。接管状态机按 PID 去重，并在托管重启期间关闭再次接管，避免 LaunchServices 通知形成循环。AirCodex 启动前已经存在的 Codex 进程不进入自动路径，仍由用户决定是否重启。
 
