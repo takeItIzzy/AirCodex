@@ -51,6 +51,43 @@ struct PermissionsView: View {
         }
 
         IndustrialPanel {
+          HStack(alignment: .top, spacing: 18) {
+            VStack(alignment: .leading, spacing: 7) {
+              SectionLabel(
+                title: "Automatic Codex Takeover",
+                subtitle: "新启动时自动注入仅限本机的 Direct Bridge 参数"
+              )
+              Text("只处理 AirCodex 已运行期间新创建的 Codex 进程；已有进程不会自动退出。检测到原生调试端口时也不会重复重启。")
+                .font(.system(size: 10))
+                .foregroundStyle(AirCodexTheme.textSecondary)
+              Text(model.automaticCodexLaunchTakeoverStatus)
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(
+                  model.automaticCodexLaunchTakeoverStatus.hasPrefix("自动接管失败")
+                    ? AirCodexTheme.warning
+                    : model.automaticCodexLaunchTakeoverEnabled
+                      ? AirCodexTheme.success : AirCodexTheme.textSecondary
+                )
+              if model.automaticCodexLaunchTakeoverEnabled, !model.launchAtLoginEnabled {
+                Text("建议同时启用 Launch at Login，确保 AirCodex 先于 Codex 运行。")
+                  .font(.system(size: 10))
+                  .foregroundStyle(AirCodexTheme.warning)
+              }
+            }
+            Spacer()
+            Toggle(
+              "自动接管新启动的 Codex",
+              isOn: Binding(
+                get: { model.automaticCodexLaunchTakeoverEnabled },
+                set: { value in model.setAutomaticCodexLaunchTakeoverEnabled(value) }
+              )
+            )
+            .labelsHidden()
+            .toggleStyle(.switch)
+          }
+        }
+
+        IndustrialPanel {
           HStack {
             VStack(alignment: .leading, spacing: 5) {
               SectionLabel(title: "Updates", subtitle: "Sparkle 2 · EdDSA 签名更新源")

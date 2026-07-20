@@ -14,6 +14,59 @@ struct AirCodexCoreTests {
     transport: .bluetoothLE
   )
 
+  @Test("自动接管只处理启用后的新 Codex PID，并在托管重启期间防止循环")
+  func codexLaunchTakeoverGateIsBounded() {
+    var gate = CodexLaunchTakeoverGate()
+
+    let disabled = gate.shouldHandleLaunch(
+      bundleIdentifier: CodexLaunchTakeoverGate.codexBundleIdentifier,
+      processIdentifier: 100,
+      isEnabled: false
+    )
+    let wrongApplication = gate.shouldHandleLaunch(
+      bundleIdentifier: "com.example.other",
+      processIdentifier: 100,
+      isEnabled: true
+    )
+    let firstLaunch = gate.shouldHandleLaunch(
+      bundleIdentifier: CodexLaunchTakeoverGate.codexBundleIdentifier,
+      processIdentifier: 100,
+      isEnabled: true
+    )
+    let duplicateLaunch = gate.shouldHandleLaunch(
+      bundleIdentifier: CodexLaunchTakeoverGate.codexBundleIdentifier,
+      processIdentifier: 100,
+      isEnabled: true
+    )
+
+    #expect(!disabled)
+    #expect(!wrongApplication)
+    #expect(firstLaunch)
+    #expect(!duplicateLaunch)
+
+    gate.beginManagedRelaunch()
+    let relaunchNotification = gate.shouldHandleLaunch(
+      bundleIdentifier: CodexLaunchTakeoverGate.codexBundleIdentifier,
+      processIdentifier: 101,
+      isEnabled: true
+    )
+    gate.endManagedRelaunch()
+    let delayedDuplicate = gate.shouldHandleLaunch(
+      bundleIdentifier: CodexLaunchTakeoverGate.codexBundleIdentifier,
+      processIdentifier: 101,
+      isEnabled: true
+    )
+    let nextLaunch = gate.shouldHandleLaunch(
+      bundleIdentifier: CodexLaunchTakeoverGate.codexBundleIdentifier,
+      processIdentifier: 102,
+      isEnabled: true
+    )
+
+    #expect(!relaunchNotification)
+    #expect(!delayedDuplicate)
+    #expect(nextLaunch)
+  }
+
   @Test("默认配置覆盖六键与旋钮三种手势")
   func defaultProfileCoversAllControls() {
     let profile = MappingProfile.defaultProfile

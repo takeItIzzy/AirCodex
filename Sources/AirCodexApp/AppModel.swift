@@ -56,6 +56,8 @@ final class AppModel: @unchecked Sendable {
   var hidStatus = "尚未启动"
   var lastError: String?
   var launchAtLoginEnabled = false
+  var automaticCodexLaunchTakeoverEnabled = false
+  var automaticCodexLaunchTakeoverStatus = "已关闭；Codex 不会被自动重启"
   var updateStatus = "发布版尚未配置更新源"
   var isStarted = false
   var mappedSuppressionObserved = false
@@ -72,12 +74,16 @@ final class AppModel: @unchecked Sendable {
   private let launchAtLogin = LaunchAtLoginService()
   private let updateService = UpdateService()
   private let matcher = InputMatcher()
+  private static let automaticCodexLaunchTakeoverPreferenceKey =
+    "automaticCodexLaunchTakeoverEnabled"
   private var workspaceObservers: [NSObjectProtocol] = []
   private var saveTask: Task<Void, Never>?
   private var learningTask: Task<Void, Never>?
   private var actionTask: Task<Void, Never>?
   private var codexRefreshTask: Task<Void, Never>?
   private var directControlTask: Task<Void, Never>?
+  private var automaticCodexLaunchTakeoverTask: Task<Void, Never>?
+  private var codexLaunchTakeoverGate = CodexLaunchTakeoverGate()
   private var pendingReasoningDelta = 0
   private var queuedAction: (action: CodexAction, source: PhysicalControlID?)?
   private var lastControlTimestamp: [PhysicalControlID: UInt64] = [:]
@@ -140,6 +146,13 @@ final class AppModel: @unchecked Sendable {
   }
 
   init() {
+    automaticCodexLaunchTakeoverEnabled = UserDefaults.standard.bool(
+      forKey: Self.automaticCodexLaunchTakeoverPreferenceKey
+    )
+    automaticCodexLaunchTakeoverStatus =
+      automaticCodexLaunchTakeoverEnabled
+      ? "已启用；等待下一次新启动的 Codex"
+      : "已关闭；Codex 不会被自动重启"
     configureServiceCallbacks()
   }
 
@@ -171,6 +184,8 @@ final class AppModel: @unchecked Sendable {
   }
 
   func stop() {
+    automaticCodexLaunchTakeoverTask?.cancel()
+    automaticCodexLaunchTakeoverTask = nil
     hidMonitor.stop()
     eventTap.stop()
     for observer in workspaceObservers {
@@ -235,6 +250,18 @@ final class AppModel: @unchecked Sendable {
     } catch {
       launchAtLoginEnabled = launchAtLogin.isEnabled
       lastError = "无法更新开机启动：\(error.localizedDescription)"
+    }
+  }
+
+  func setAutomaticCodexLaunchTakeoverEnabled(_ enabled: Bool) {
+    automaticCodexLaunchTakeoverEnabled = enabled
+    UserDefaults.standard.set(enabled, forKey: Self.automaticCodexLaunchTakeoverPreferenceKey)
+    if enabled {
+      automaticCodexLaunchTakeoverStatus = "已启用；等待下一次新启动的 Codex"
+    } else {
+      automaticCodexLaunchTakeoverTask?.cancel()
+      automaticCodexLaunchTakeoverTask = nil
+      automaticCodexLaunchTakeoverStatus = "已关闭；Codex 不会被自动重启"
     }
   }
 
@@ -509,50 +536,20 @@ final class AppModel: @unchecked Sendable {
     alert.addButton(withTitle: "取消")
     guard alert.runModal() == .alertFirstButtonReturn else { return }
 
+    automaticCodexLaunchTakeoverTask?.cancel()
+    automaticCodexLaunchTakeoverTask = nil
     directControlTask?.cancel()
     directControlTask = Task { [weak self] in
       guard let self else { return }
       self.actionStatus = ActionExecutionStatus(kind: .running, message: "正在以 Direct Bridge 模式重启 Codex…")
-      let service = self.codexDirect
+      self.codexLaunchTakeoverGate.beginManagedRelaunch()
+      defer { self.codexLaunchTakeoverGate.endManagedRelaunch() }
       do {
-        if let running = self.runningCodexApplication() {
-          guard running.terminate() else {
-            throw CodexDirectError.requestFailed("Codex 拒绝退出，请先结束正在执行的任务")
-          }
-          for _ in 0..<24 where !running.isTerminated {
-            try await Task.sleep(for: .milliseconds(250))
-          }
-          guard running.isTerminated else {
-            throw CodexDirectError.requestFailed("等待 Codex 退出超时")
-          }
-        }
-
-        guard
-          let applicationURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.openai.codex")
-            ?? (FileManager.default.fileExists(atPath: "/Applications/ChatGPT.app")
-              ? URL(fileURLWithPath: "/Applications/ChatGPT.app") : nil)
-        else {
-          throw CodexDirectError.requestFailed("未找到 Codex Desktop 应用")
-        }
-        await service.reset()
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.arguments = CodexDirectService.debuggingArguments
-        configuration.activates = true
-        _ = try await NSWorkspace.shared.openApplication(at: applicationURL, configuration: configuration)
-
-        var lastFailure: Error = CodexDirectError.endpointUnavailable
-        for _ in 0..<36 {
-          try await Task.sleep(for: .milliseconds(250))
-          do {
-            let snapshot = try await service.probe(requiredModels: self.profile.modelCycle)
-            self.applyDirectSnapshot(snapshot)
-            self.actionStatus = ActionExecutionStatus(kind: .success, message: "Codex Direct Bridge 已启用")
-            return
-          } catch {
-            lastFailure = error
-          }
-        }
-        throw lastFailure
+        let snapshot = try await self.relaunchCodexForDirectControl(
+          terminating: self.runningCodexApplication()
+        )
+        self.applyDirectSnapshot(snapshot)
+        self.actionStatus = ActionExecutionStatus(kind: .success, message: "Codex Direct Bridge 已启用")
       } catch is CancellationError {
         return
       } catch {
@@ -663,12 +660,127 @@ final class AppModel: @unchecked Sendable {
       NSWorkspace.didActivateApplicationNotification,
     ]
     workspaceObservers = names.map { name in
-      center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+      center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+        let launchedApplication =
+          name == NSWorkspace.didLaunchApplicationNotification
+          ? notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+          : nil
+        let launchedBundleIdentifier = launchedApplication?.bundleIdentifier
+        let launchedProcessIdentifier = launchedApplication?.processIdentifier
         Task { @MainActor [weak self] in
+          if let launchedProcessIdentifier {
+            self?.handleNewlyLaunchedCodex(
+              bundleIdentifier: launchedBundleIdentifier,
+              processIdentifier: launchedProcessIdentifier
+            )
+          }
           self?.refreshCodexState()
         }
       }
     }
+  }
+
+  private func handleNewlyLaunchedCodex(
+    bundleIdentifier: String?,
+    processIdentifier: pid_t
+  ) {
+    guard
+      codexLaunchTakeoverGate.shouldHandleLaunch(
+        bundleIdentifier: bundleIdentifier,
+        processIdentifier: processIdentifier,
+        isEnabled: automaticCodexLaunchTakeoverEnabled
+      )
+    else { return }
+    guard
+      let application = NSRunningApplication.runningApplications(
+        withBundleIdentifier: CodexLaunchTakeoverGate.codexBundleIdentifier
+      ).first(where: { $0.processIdentifier == processIdentifier })
+    else { return }
+
+    automaticCodexLaunchTakeoverTask?.cancel()
+    automaticCodexLaunchTakeoverStatus = "检测到新启动的 Codex；正在确认 Direct Bridge…"
+    let service = codexDirect
+    automaticCodexLaunchTakeoverTask = Task { [weak self, weak application] in
+      guard let self, let application else { return }
+      do {
+        for attempt in 0..<8 {
+          try Task.checkCancellation()
+          if await service.isDebuggingEndpointAvailable() {
+            self.automaticCodexLaunchTakeoverStatus = "Codex 已自带 Direct Bridge；无需接管"
+            if attempt > 0 { try? await Task.sleep(for: .milliseconds(250)) }
+            self.refreshCodexState()
+            return
+          }
+          try await Task.sleep(for: .milliseconds(250))
+        }
+
+        try Task.checkCancellation()
+        guard self.automaticCodexLaunchTakeoverEnabled, !application.isTerminated else {
+          self.automaticCodexLaunchTakeoverStatus = "接管已取消；等待下一次新启动的 Codex"
+          return
+        }
+
+        self.codexLaunchTakeoverGate.beginManagedRelaunch()
+        defer { self.codexLaunchTakeoverGate.endManagedRelaunch() }
+        self.automaticCodexLaunchTakeoverStatus = "正在以 Direct Bridge 参数重新打开 Codex…"
+        let snapshot = try await self.relaunchCodexForDirectControl(terminating: application)
+        self.applyDirectSnapshot(snapshot)
+        self.automaticCodexLaunchTakeoverStatus = "已自动接管 Codex；Direct Bridge 可用"
+        self.actionStatus = ActionExecutionStatus(kind: .success, message: "Codex 已自动启用直接控制")
+      } catch is CancellationError {
+        self.automaticCodexLaunchTakeoverStatus =
+          self.automaticCodexLaunchTakeoverEnabled
+          ? "接管已取消；等待下一次新启动的 Codex"
+          : "已关闭；Codex 不会被自动重启"
+      } catch {
+        self.applyDirectFailure(error)
+        self.automaticCodexLaunchTakeoverStatus = "自动接管失败：\(error.localizedDescription)"
+        self.actionStatus = ActionExecutionStatus(kind: .failure, message: error.localizedDescription)
+      }
+    }
+  }
+
+  private func relaunchCodexForDirectControl(
+    terminating application: NSRunningApplication?
+  ) async throws -> CodexDirectSnapshot {
+    if let application, !application.isTerminated {
+      guard application.terminate() else {
+        throw CodexDirectError.requestFailed("Codex 拒绝退出，请先结束正在执行的任务")
+      }
+      for _ in 0..<24 where !application.isTerminated {
+        try await Task.sleep(for: .milliseconds(250))
+      }
+      guard application.isTerminated else {
+        throw CodexDirectError.requestFailed("等待 Codex 退出超时")
+      }
+    }
+
+    guard
+      let applicationURL = NSWorkspace.shared.urlForApplication(
+        withBundleIdentifier: CodexLaunchTakeoverGate.codexBundleIdentifier
+      )
+        ?? (FileManager.default.fileExists(atPath: "/Applications/ChatGPT.app")
+          ? URL(fileURLWithPath: "/Applications/ChatGPT.app") : nil)
+    else {
+      throw CodexDirectError.requestFailed("未找到 Codex Desktop 应用")
+    }
+
+    await codexDirect.reset()
+    let configuration = NSWorkspace.OpenConfiguration()
+    configuration.arguments = CodexDirectService.debuggingArguments
+    configuration.activates = true
+    _ = try await NSWorkspace.shared.openApplication(at: applicationURL, configuration: configuration)
+
+    var lastFailure: Error = CodexDirectError.endpointUnavailable
+    for _ in 0..<36 {
+      try await Task.sleep(for: .milliseconds(250))
+      do {
+        return try await codexDirect.probe(requiredModels: profile.modelCycle)
+      } catch {
+        lastFailure = error
+      }
+    }
+    throw lastFailure
   }
 
   private func handleDevices(_ devices: [DeviceIdentity]) {

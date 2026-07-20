@@ -173,6 +173,20 @@ actor CodexDirectService {
     context = nil
   }
 
+  func isDebuggingEndpointAvailable() async -> Bool {
+    guard let url = URL(string: "http://127.0.0.1:\(Self.debuggingPort)/json/version") else {
+      return false
+    }
+    var request = URLRequest(url: url)
+    request.timeoutInterval = 0.35
+    do {
+      let (_, response) = try await session.data(for: request)
+      return (response as? HTTPURLResponse)?.statusCode == 200
+    } catch {
+      return false
+    }
+  }
+
   func probe(requiredModels: [ModelReference]) async throws -> CodexDirectSnapshot {
     context = nil
     let selected = try await selectActiveTarget()
