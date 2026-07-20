@@ -133,7 +133,7 @@ struct AirCodexCoreTests {
 
   @Test("学习候选会忽略零值并选择适合控制类型的稳定事件")
   func learningCandidateSelection() {
-    let keyboardArray = HIDEventRecord(
+    let f13 = HIDEventRecord(
       timestamp: 100,
       deviceRegistryID: 42,
       usagePage: 0x07,
@@ -155,15 +155,29 @@ struct AirCodexCoreTests {
       logicalMin: 0,
       logicalMax: 1
     )
-    var release = keyboardArray
+    var f21 = f13
+    f21.timestamp = 102
+    f21.value = 0x70
+    var f24 = f13
+    f24.timestamp = 103
+    f24.value = 0x73
+    var f12 = f13
+    f12.timestamp = 104
+    f12.value = 0x45
+    var ordinaryKey = f13
+    ordinaryKey.timestamp = 105
+    ordinaryKey.value = 0x04
+    var release = f13
     release.value = 0
 
-    #expect(HIDLearningCandidateSelector.best(in: [release, consumer, keyboardArray], for: .key1) == keyboardArray)
-    #expect(
-      HIDLearningCandidateSelector.best(in: [release, keyboardArray, consumer], for: .knobClockwise)
-        == consumer
-    )
-    #expect(HIDLearningCandidateSelector.best(in: [release, keyboardArray], for: .knobClockwise) == nil)
+    #expect(HIDLearningCandidateSelector.best(in: [release, consumer, f13], for: .key1) == f13)
+    #expect(HIDLearningCandidateSelector.best(in: [release, f13, consumer], for: .knobClockwise) == f13)
+    #expect(HIDLearningCandidateSelector.best(in: [release, ordinaryKey], for: .knobClockwise) == nil)
+    #expect(HIDLearningCandidateSelector.best(in: [release, f12], for: .knobClockwise) == nil)
+    #expect(HIDLearningCandidateSelector.best(in: [release, f13], for: .knobClockwise) == f13)
+    #expect(HIDLearningCandidateSelector.best(in: [release, f21], for: .knobClockwise) == f21)
+    #expect(HIDLearningCandidateSelector.best(in: [release, f24], for: .knobClockwise) == f24)
+    #expect(HIDLearningCandidateSelector.best(in: [consumer, f21], for: .knobClockwise) == f21)
   }
 
   @Test("旋钮在窗口内合并并在超时后交付前一批")

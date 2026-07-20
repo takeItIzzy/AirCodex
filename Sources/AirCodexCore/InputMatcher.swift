@@ -107,9 +107,10 @@ public enum HIDLearningCandidateSelector {
     events
       .filter(\.isActuation)
       // Air75 knob gestures are reported by the Consumer, relative, or
-      // vendor-defined interfaces. Ignore ordinary keyboard-page traffic so
-      // typing a confirmation cannot overwrite a pending knob capture.
-      .filter { control.isKeySlot || $0.usagePage != 0x07 }
+      // vendor-defined interfaces. Extended F13-F24 inputs are also valid
+      // remap targets; ordinary keyboard-page traffic remains ignored so
+      // typing cannot overwrite a pending knob capture.
+      .filter { control.isKeySlot || $0.usagePage != 0x07 || isExtendedFunctionKey($0) }
       .max { lhs, rhs in
         let lhsScore = score(lhs, for: control)
         let rhsScore = score(rhs, for: control)
@@ -132,6 +133,7 @@ public enum HIDLearningCandidateSelector {
       if isKeyboardControl { return 600 }
       if isSignedRelativeValue { return 500 }
     } else {
+      if isExtendedFunctionKey(event) { return 950 }
       if isSignedRelativeValue { return 900 }
       if isConsumerControl { return 850 }
       if isVendorDefined { return 800 }
@@ -139,6 +141,13 @@ public enum HIDLearningCandidateSelector {
       if isKeyboardControl { return 600 }
     }
     return 100
+  }
+
+  private static func isExtendedFunctionKey(_ event: HIDEventRecord) -> Bool {
+    guard event.usagePage == 0x07 else { return false }
+    let keyboardUsage = event.usage == UInt32.max ? UInt32(exactly: event.value) : event.usage
+    guard let keyboardUsage else { return false }
+    return (0x68...0x73).contains(keyboardUsage)
   }
 }
 

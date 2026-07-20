@@ -816,7 +816,11 @@ final class AppModel: @unchecked Sendable {
             for: learningControl
           ),
           let sample = samples.first(where: { $0.event.id == selected.id })
-        else { return }
+        else {
+          self.learningCandidateEvents.removeAll()
+          self.learningStatus = "未找到适合 \(learningControl.displayName) 的稳定 HID 签名；请重新操作该控制"
+          return
+        }
         self.stageLearningCapture(control: learningControl, event: selected, device: sample.device)
       }
       return
