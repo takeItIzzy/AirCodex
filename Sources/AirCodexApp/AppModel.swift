@@ -1,5 +1,6 @@
 import AirCodexCore
 import AppKit
+import CodexCDPKit
 import Foundation
 import Observation
 import os
@@ -70,6 +71,7 @@ final class AppModel: @unchecked Sendable {
   private let hidMonitor = HIDMonitor()
   private let eventTap = EventTapService()
   private let codexDirect = CodexDirectService()
+  private let codexApplicationManager = CodexCDPApplicationManager()
   private let shortcutExecutor = ShortcutExecutor()
   private let launchAtLogin = LaunchAtLoginService()
   private let updateService = UpdateService()
@@ -83,7 +85,7 @@ final class AppModel: @unchecked Sendable {
   private var codexRefreshTask: Task<Void, Never>?
   private var directControlTask: Task<Void, Never>?
   private var automaticCodexLaunchTakeoverTask: Task<Void, Never>?
-  private var codexLaunchTakeoverGate = CodexLaunchTakeoverGate()
+  private var codexLaunchTakeoverGate = CodexLaunchEventGate()
   private var pendingReasoningDelta = 0
   private var queuedAction: (action: CodexAction, source: PhysicalControlID?)?
   private var lastControlTimestamp: [PhysicalControlID: UInt64] = [:]
@@ -505,7 +507,10 @@ final class AppModel: @unchecked Sendable {
     codexState = directControl.codexState
     codexRefreshTask = Task { [weak self] in
       do {
-        let snapshot = try await service.probe(requiredModels: requiredModels)
+        let snapshot = try await service.probe(
+          processIdentifier: application.processIdentifier,
+          requiredModels: requiredModels
+        )
         guard !Task.isCancelled, let self else { return }
         self.applyDirectSnapshot(snapshot)
       } catch is CancellationError {
@@ -693,7 +698,7 @@ final class AppModel: @unchecked Sendable {
     else { return }
     guard
       let application = NSRunningApplication.runningApplications(
-        withBundleIdentifier: CodexLaunchTakeoverGate.codexBundleIdentifier
+        withBundleIdentifier: CodexCDPProtocol.codexBundleIdentifier
       ).first(where: { $0.processIdentifier == processIdentifier })
     else { return }
 
@@ -705,7 +710,9 @@ final class AppModel: @unchecked Sendable {
       do {
         for attempt in 0..<8 {
           try Task.checkCancellation()
-          if await service.isDebuggingEndpointAvailable() {
+          if await service.isDebuggingEndpointAvailable(
+            processIdentifier: application.processIdentifier
+          ) {
             self.automaticCodexLaunchTakeoverStatus = "Codex 已自带 Direct Bridge；无需接管"
             if attempt > 0 { try? await Task.sleep(for: .milliseconds(250)) }
             self.refreshCodexState()
@@ -743,39 +750,23 @@ final class AppModel: @unchecked Sendable {
   private func relaunchCodexForDirectControl(
     terminating application: NSRunningApplication?
   ) async throws -> CodexDirectSnapshot {
-    if let application, !application.isTerminated {
-      guard application.terminate() else {
-        throw CodexDirectError.requestFailed("Codex 拒绝退出，请先结束正在执行的任务")
-      }
-      for _ in 0..<24 where !application.isTerminated {
-        try await Task.sleep(for: .milliseconds(250))
-      }
-      guard application.isTerminated else {
-        throw CodexDirectError.requestFailed("等待 Codex 退出超时")
-      }
+    guard let application, !application.isTerminated else {
+      throw CodexDirectError.requestFailed("Codex Desktop 未运行")
     }
-
-    guard
-      let applicationURL = NSWorkspace.shared.urlForApplication(
-        withBundleIdentifier: CodexLaunchTakeoverGate.codexBundleIdentifier
-      )
-        ?? (FileManager.default.fileExists(atPath: "/Applications/ChatGPT.app")
-          ? URL(fileURLWithPath: "/Applications/ChatGPT.app") : nil)
-    else {
-      throw CodexDirectError.requestFailed("未找到 Codex Desktop 应用")
-    }
-
     await codexDirect.reset()
-    let configuration = NSWorkspace.OpenConfiguration()
-    configuration.arguments = CodexDirectService.debuggingArguments
-    configuration.activates = true
-    _ = try await NSWorkspace.shared.openApplication(at: applicationURL, configuration: configuration)
+    let launch = try await codexApplicationManager.enableCDP(
+      for: application,
+      client: CodexCDPClientIdentity(identifier: "com.zhaoyuxuan.aircodex")
+    )
 
     var lastFailure: Error = CodexDirectError.endpointUnavailable
     for _ in 0..<36 {
       try await Task.sleep(for: .milliseconds(250))
       do {
-        return try await codexDirect.probe(requiredModels: profile.modelCycle)
+        return try await codexDirect.probe(
+          processIdentifier: launch.processIdentifier,
+          requiredModels: profile.modelCycle
+        )
       } catch {
         lastFailure = error
       }
@@ -967,7 +958,9 @@ final class AppModel: @unchecked Sendable {
   }
 
   private func runningCodexApplication() -> NSRunningApplication? {
-    NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").first
+    NSRunningApplication.runningApplications(
+      withBundleIdentifier: CodexCDPProtocol.codexBundleIdentifier
+    ).first
   }
 
   private func applyDirectSnapshot(_ snapshot: CodexDirectSnapshot) {
