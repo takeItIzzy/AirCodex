@@ -51,7 +51,7 @@ F13～F18 是 App 内部的六个逻辑槽位名，不要求键盘已经发送�
 - “切换速度模式”直接调用编辑器的 service-tier 控制器，并在渲染状态确认 `priority`/普通模式后才报告成功，不打开模型菜单。
 - “切换目标模式”调用 Codex 独立的 `onOpenGoalEditor` / `onClearGoal` 控制器；它与 Plan Mode 分离。未开启时进入目标模式，已开启时再次触发会清除并关闭目标；若当前处于 Plan Mode，会先遵循 Codex 原生行为回到默认协作模式。
 - 不锁定 Codex 版本。每次连接都探测渲染层消息桥、当前本地任务或新任务编辑器、`model/list`、目标模型目录、对应设置函数以及写入后的只读回验能力；不兼容时只在 AirCodex 内提示并停止直接动作，不回退到 UI 点击。
-- 自动接管是显式开启的本机偏好，只处理 AirCodex 已运行期间新创建的 Codex PID。它先等待调试端口自然出现，只在确认缺失后优雅退出并带 Direct Bridge 参数重新打开；同一 PID 不重复处理，托管重启期间也不会形成循环。
+- 自动接管是显式开启的本机偏好，只处理 AirCodex 已运行期间新创建的 Codex PID。CDP 的动态发现、flattened session 和跨进程重启租约由 `CodexCDPKit` 提供；它先复用任意兼容 App 已启用的端口，只在确认缺失并取得全局租约后优雅重启，因此多个集成不会抢占 Codex 的重启入口。
 - App 仅在设置调用完成、且动作开始时锁定的同一编辑器达到目标值后标记为“已确认”，不会把“动作已发送”或另一个对话的状态误当成成功。新任务页的选择会成为首次发送任务时继承的模型与推理强度。
 - 事件拦截仅对已学习且已映射的事件生效；可全局暂停，Event Tap 超时会自动恢复。
 - 当前不承诺 USB 和 2.4G 接收器模式。
@@ -59,7 +59,7 @@ F13～F18 是 App 内部的六个逻辑槽位名，不要求键盘已经发送�
 ## 工程入口
 
 - `Sources/AirCodexCore`：纯数据模型、匹配、抑制判定和 JSON 仓库。
-- `Sources/AirCodexApp`：AppKit 生命周期、SwiftUI GUI、BLE HID、Event Tap、Codex Direct Bridge、权限和更新服务。
+- `Sources/AirCodexApp`：AppKit 生命周期、SwiftUI GUI、BLE HID、Event Tap、基于 `CodexCDPKit` 的 Codex Direct Bridge、权限和更新服务。
 - `Config/Info.plist`：应用身份、系统版本和 TCC 用途说明。
 - `Vendor/Sparkle.xcframework`：固定版本的 Sparkle 2 二进制依赖。
 - `scripts/build-app.sh`：Debug 构建本机架构，Release 构建 Universal 2 `.app`，并执行 Hardened Runtime 临时签名。

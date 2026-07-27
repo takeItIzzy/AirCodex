@@ -12,7 +12,12 @@ let package = Package(
     .library(name: "AirCodexCore", targets: ["AirCodexCore"]),
     .executable(name: "AirCodex", targets: ["AirCodexApp"]),
   ],
-  dependencies: [],
+  dependencies: [
+    .package(
+      url: "https://github.com/takeItIzzy/CodexCDPKit.git",
+      .upToNextMinor(from: "0.1.0")
+    )
+  ],
   targets: [
     .target(
       name: "AirCodexCore",
@@ -23,6 +28,7 @@ let package = Package(
       dependencies: [
         "AirCodexCore",
         "Sparkle",
+        .product(name: "CodexCDPKit", package: "CodexCDPKit"),
       ],
       path: "Sources/AirCodexApp",
       exclude: [
@@ -45,7 +51,10 @@ let package = Package(
     ),
     .testTarget(
       name: "AirCodexCoreTests",
-      dependencies: ["AirCodexCore"],
+      dependencies: [
+        "AirCodexCore",
+        .product(name: "CodexCDPKit", package: "CodexCDPKit"),
+      ],
       path: "Tests/AirCodexCoreTests"
     ),
   ],

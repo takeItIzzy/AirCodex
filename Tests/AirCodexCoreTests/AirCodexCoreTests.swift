@@ -1,3 +1,4 @@
+import CodexCDPKit
 import Foundation
 import Testing
 
@@ -16,10 +17,10 @@ struct AirCodexCoreTests {
 
   @Test("自动接管只处理启用后的新 Codex PID，并在托管重启期间防止循环")
   func codexLaunchTakeoverGateIsBounded() {
-    var gate = CodexLaunchTakeoverGate()
+    var gate = CodexLaunchEventGate()
 
     let disabled = gate.shouldHandleLaunch(
-      bundleIdentifier: CodexLaunchTakeoverGate.codexBundleIdentifier,
+      bundleIdentifier: CodexCDPProtocol.codexBundleIdentifier,
       processIdentifier: 100,
       isEnabled: false
     )
@@ -29,12 +30,12 @@ struct AirCodexCoreTests {
       isEnabled: true
     )
     let firstLaunch = gate.shouldHandleLaunch(
-      bundleIdentifier: CodexLaunchTakeoverGate.codexBundleIdentifier,
+      bundleIdentifier: CodexCDPProtocol.codexBundleIdentifier,
       processIdentifier: 100,
       isEnabled: true
     )
     let duplicateLaunch = gate.shouldHandleLaunch(
-      bundleIdentifier: CodexLaunchTakeoverGate.codexBundleIdentifier,
+      bundleIdentifier: CodexCDPProtocol.codexBundleIdentifier,
       processIdentifier: 100,
       isEnabled: true
     )
@@ -46,18 +47,18 @@ struct AirCodexCoreTests {
 
     gate.beginManagedRelaunch()
     let relaunchNotification = gate.shouldHandleLaunch(
-      bundleIdentifier: CodexLaunchTakeoverGate.codexBundleIdentifier,
+      bundleIdentifier: CodexCDPProtocol.codexBundleIdentifier,
       processIdentifier: 101,
       isEnabled: true
     )
     gate.endManagedRelaunch()
     let delayedDuplicate = gate.shouldHandleLaunch(
-      bundleIdentifier: CodexLaunchTakeoverGate.codexBundleIdentifier,
+      bundleIdentifier: CodexCDPProtocol.codexBundleIdentifier,
       processIdentifier: 101,
       isEnabled: true
     )
     let nextLaunch = gate.shouldHandleLaunch(
-      bundleIdentifier: CodexLaunchTakeoverGate.codexBundleIdentifier,
+      bundleIdentifier: CodexCDPProtocol.codexBundleIdentifier,
       processIdentifier: 102,
       isEnabled: true
     )

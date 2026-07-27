@@ -1,0 +1,15 @@
+{
+  "originHash" : "c18d150a95de7fc50d7a9dfdf1c74b19c362a8b74485371c41818bad6c170bec",
+  "pins" : [
+    {
+      "identity" : "codexcdpkit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/takeItIzzy/CodexCDPKit.git",
+      "state" : {
+        "revision" : "e8ba050864d7269761005c9c33b1e650c9a54eb9",
+        "version" : "0.1.0"
+      }
+    }
+  ],
+  "version" : 3
+}

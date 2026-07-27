@@ -1,4 +1,5 @@
 import AirCodexCore
+import CodexCDPKit
 import Foundation
 
 enum CodexDirectError: LocalizedError, Sendable {
@@ -45,19 +46,7 @@ enum CodexDirectError: LocalizedError, Sendable {
 }
 
 actor CodexDirectService {
-  static let debuggingPort = 49_373
-  static let debuggingArguments = [
-    "--remote-debugging-address=127.0.0.1",
-    "--remote-debugging-port=\(debuggingPort)",
-  ]
-
-  private struct DevToolsTarget: Decodable, Sendable {
-    var id: String
-    var title: String
-    var type: String
-    var url: String
-    var webSocketDebuggerUrl: String
-  }
+  private typealias DevToolsTarget = CodexDebugTarget
 
   private struct ControlSurface: Sendable, Equatable {
     enum Kind: Sendable, Equatable {
@@ -179,36 +168,40 @@ actor CodexDirectService {
     }
   }
 
-  private let session: URLSession
+  private let discovery = CodexCDPDiscovery()
+  private let client = CodexCDPClient()
+  private var endpoint: CodexCDPEndpoint?
+  private var processIdentifier: pid_t?
   private var context: TargetContext?
-  private var commandID = 0
-
-  init() {
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.timeoutIntervalForRequest = 4
-    configuration.timeoutIntervalForResource = 5
-    session = URLSession(configuration: configuration)
-  }
 
   func reset() {
+    endpoint = nil
+    processIdentifier = nil
     context = nil
   }
 
-  func isDebuggingEndpointAvailable() async -> Bool {
-    guard let url = URL(string: "http://127.0.0.1:\(Self.debuggingPort)/json/version") else {
-      return false
+  func isDebuggingEndpointAvailable(processIdentifier: pid_t) async -> Bool {
+    if case .tcp(let discovered) = await discovery.inspect(
+      processIdentifier: processIdentifier
+    ) {
+      endpoint = discovered
+      return true
     }
-    var request = URLRequest(url: url)
-    request.timeoutInterval = 0.35
-    do {
-      let (_, response) = try await session.data(for: request)
-      return (response as? HTTPURLResponse)?.statusCode == 200
-    } catch {
-      return false
-    }
+    endpoint = nil
+    return false
   }
 
-  func probe(requiredModels: [ModelReference]) async throws -> CodexDirectSnapshot {
+  func probe(
+    processIdentifier: pid_t,
+    requiredModels: [ModelReference]
+  ) async throws -> CodexDirectSnapshot {
+    self.processIdentifier = processIdentifier
+    switch await discovery.inspect(processIdentifier: processIdentifier) {
+    case .tcp(let discovered): endpoint = discovered
+    case .privatePipe, .unavailable:
+      endpoint = nil
+      throw CodexDirectError.endpointUnavailable
+    }
     context = nil
     let selected = try await selectActiveTarget()
     guard let surface = selected.capability.surface else {
@@ -498,7 +491,11 @@ actor CodexDirectService {
       return refreshed
     }
     context = nil
-    _ = try await probe(requiredModels: requiredModels)
+    guard let processIdentifier else { throw CodexDirectError.endpointUnavailable }
+    _ = try await probe(
+      processIdentifier: processIdentifier,
+      requiredModels: requiredModels
+    )
     guard let context else { throw CodexDirectError.incompatible("能力探测没有建立控制上下文") }
     return context
   }
@@ -595,7 +592,7 @@ actor CodexDirectService {
   }
 
   private func selectActiveTarget() async throws -> SelectedTarget {
-    let targets = try await loadTargets().filter { $0.type == "page" && !$0.webSocketDebuggerUrl.isEmpty }
+    let targets = try loadTargets().filter(\.isCodexRenderer)
     guard !targets.isEmpty else { throw CodexDirectError.rendererUnavailable }
 
     var bridgeTargetWithoutControl: DevToolsTarget?
@@ -616,23 +613,9 @@ actor CodexDirectService {
     throw CodexDirectError.bridgeUnavailable
   }
 
-  private func loadTargets() async throws -> [DevToolsTarget] {
-    guard let url = URL(string: "http://127.0.0.1:\(Self.debuggingPort)/json/list") else {
-      throw CodexDirectError.endpointUnavailable
-    }
-    var request = URLRequest(url: url)
-    request.timeoutInterval = 1.2
-    do {
-      let (data, response) = try await session.data(for: request)
-      guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-        throw CodexDirectError.endpointUnavailable
-      }
-      return try JSONDecoder().decode([DevToolsTarget].self, from: data)
-    } catch let error as CodexDirectError {
-      throw error
-    } catch {
-      throw CodexDirectError.endpointUnavailable
-    }
+  private func loadTargets() throws -> [DevToolsTarget] {
+    guard let endpoint else { throw CodexDirectError.endpointUnavailable }
+    return endpoint.targets
   }
 
   private func inspect(_ target: DevToolsTarget, composerID: String? = nil) async throws
@@ -1475,58 +1458,23 @@ actor CodexDirectService {
     expression: String,
     awaitPromise: Bool = false
   ) async throws -> [String: Any] {
-    guard let socketURL = URL(string: target.webSocketDebuggerUrl) else {
-      throw CodexDirectError.rendererUnavailable
-    }
-    commandID += 1
-    let id = commandID
-    let payload: [String: Any] = [
-      "id": id,
-      "method": "Runtime.evaluate",
-      "params": [
-        "expression": expression,
-        "awaitPromise": awaitPromise,
-        "returnByValue": true,
-        "userGesture": false,
-      ],
-    ]
-    let data = try JSONSerialization.data(withJSONObject: payload)
-    guard let string = String(data: data, encoding: .utf8) else {
-      throw CodexDirectError.incompatible("无法编码 CDP 请求")
-    }
-
-    var request = URLRequest(url: socketURL)
-    request.timeoutInterval = 5
-    let socket = session.webSocketTask(with: request)
-    socket.resume()
-    defer { socket.cancel(with: .goingAway, reason: nil) }
-    try await socket.send(.string(string))
-    for _ in 0..<40 {
-      let message = try await socket.receive()
-      let responseData: Data
-      switch message {
-      case .string(let value): responseData = Data(value.utf8)
-      case .data(let value): responseData = value
-      @unknown default: continue
+    guard let endpoint else { throw CodexDirectError.endpointUnavailable }
+    do {
+      let value = try await client.evaluate(
+        expression: expression,
+        endpoint: endpoint,
+        targetID: target.id,
+        awaitPromise: awaitPromise
+      )
+      guard let object = value.foundationObject as? [String: Any] else {
+        throw CodexDirectError.incompatible("渲染层没有返回对象")
       }
-      guard
-        let object = try JSONSerialization.jsonObject(with: responseData) as? [String: Any],
-        object["id"] as? Int == id
-      else { continue }
-      if let error = object["error"] as? [String: Any] {
-        throw CodexDirectError.requestFailed(error["message"] as? String ?? "CDP 执行失败")
-      }
-      guard
-        let result = object["result"] as? [String: Any],
-        result["exceptionDetails"] == nil,
-        let remote = result["result"] as? [String: Any]
-      else {
-        throw CodexDirectError.incompatible("Codex 渲染层脚本执行失败")
-      }
-      if let value = remote["value"] as? [String: Any] { return value }
-      throw CodexDirectError.incompatible(remote["description"] as? String ?? "渲染层没有返回对象")
+      return object
+    } catch let error as CodexDirectError {
+      throw error
+    } catch {
+      throw CodexDirectError.requestFailed(error.localizedDescription)
     }
-    throw CodexDirectError.requestFailed("CDP 响应超时")
   }
 
   private func parseCatalog(_ result: [String: JSONValue]) throws -> [CodexModelOption] {
